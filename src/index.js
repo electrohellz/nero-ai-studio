@@ -371,7 +371,7 @@ ${memoryContext}
           return json({
             success: true,
             provider: "Google Gemini",
-            model: "gemini-2.5-flash",
+            model: "gemini-3.5-flash-lite",
             conversation_id: conversationId,
             message: assistantMessage
           });
