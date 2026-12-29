@@ -13,7 +13,6 @@ export default {
         headers: corsHeaders
       });
 
-    // Menangani pemeriksaan izin dari browser
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -28,20 +27,11 @@ export default {
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.3.1"
+        version: "0.4.0"
       });
     }
 
     const authorization = request.headers.get("Authorization");
-
-if (url.pathname === "/debug-auth") {
-  return json({
-    secret_exists: Boolean(env.API_KEY),
-    authorization_received: Boolean(authorization),
-    bearer_format: authorization?.startsWith("Bearer ") || false,
-    authorization_length: authorization?.length || 0
-  });
-}
 
     if (
       !env.API_KEY ||
@@ -55,15 +45,10 @@ if (url.pathname === "/debug-auth") {
 
     if (url.pathname === "/db-check" && request.method === "GET") {
       try {
-        const result = await env.DB
-          .prepare("SELECT 1 AS connected")
-          .first();
-
+        await env.DB.prepare("SELECT 1").first();
         return json({
           success: true,
-          database: result?.connected === 1
-            ? "connected"
-            : "unknown"
+          database: "connected"
         });
       } catch {
         return json({
@@ -73,48 +58,91 @@ if (url.pathname === "/debug-auth") {
       }
     }
 
-    if (url.pathname === "/users" && request.method === "POST") {
+    if (request.method === "POST") {
       try {
         const body = await request.json();
-        const telegramId = String(body.telegram_user_id || "").trim();
-        const displayName = String(body.display_name || "").trim();
 
-        if (!telegramId) {
+        // Membuat percakapan
+        if (url.pathname === "/conversations") {
+          const userId = String(body.user_id || "").trim();
+          const title = String(body.title || "").trim();
+
+          if (!userId) {
+            return json({
+              success: false,
+              error: "user_id is required"
+            }, 400);
+          }
+
+          const id = crypto.randomUUID();
+
+          const conversation = await env.DB.prepare(`
+            INSERT INTO conversations (id, user_id, title)
+            VALUES (?, ?, ?)
+            RETURNING id, user_id, title, created_at
+          `).bind(
+            id,
+            userId,
+            title || "Percakapan baru"
+          ).first();
+
           return json({
-            success: false,
-            error: "telegram_user_id is required"
-          }, 400);
+            success: true,
+            conversation
+          });
         }
 
-        const user = await env.DB.prepare(`
-          INSERT INTO users (id, telegram_user_id, display_name)
-          VALUES (?, ?, ?)
-          ON CONFLICT(telegram_user_id)
-          DO UPDATE SET display_name = excluded.display_name
-          RETURNING id, telegram_user_id, display_name, created_at
-        `).bind(
-          crypto.randomUUID(),
-          telegramId,
-          displayName || null
-        ).first();
+        // Menyimpan pesan
+        if (url.pathname === "/messages") {
+          const conversationId =
+            String(body.conversation_id || "").trim();
 
-        return json({
-          success: true,
-          user
-        });
-      } catch {
+          const role = String(body.role || "").trim();
+          const content = String(body.content || "").trim();
+          const agentName =
+            String(body.agent_name || "").trim();
+
+          const allowedRoles = [
+            "user",
+            "assistant",
+            "system",
+            "tool"
+          ];
+
+          if (!conversationId || !content || !allowedRoles.includes(role)) {
+            return json({
+              success: false,
+              error: "conversation_id, valid role, and content are required"
+            }, 400);
+          }
+
+          const id = crypto.randomUUID();
+
+          const message = await env.DB.prepare(`
+            INSERT INTO messages (
+              id, conversation_id, role, agent_name, content
+            )
+            VALUES (?, ?, ?, ?, ?)
+            RETURNING id, conversation_id, role, agent_name, content, created_at
+          `).bind(
+            id,
+            conversationId,
+            role,
+            agentName || null,
+            content
+          ).first();
+
+          return json({
+            success: true,
+            message
+          });
+        }
+      } catch (error) {
         return json({
           success: false,
-          error: "Could not save user"
+          error: "Database operation failed"
         }, 500);
       }
-    }
-
-    if (request.method !== "GET") {
-      return json({
-        success: false,
-        error: "Method not allowed"
-      }, 405);
     }
 
     return json({
@@ -123,7 +151,9 @@ if (url.pathname === "/debug-auth") {
       available_endpoints: [
         "GET /health",
         "GET /db-check",
-        "POST /users"
+        "POST /users",
+        "POST /conversations",
+        "POST /messages"
       ]
     });
   }
