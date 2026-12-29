@@ -96,6 +96,45 @@ if (url.pathname === "/messages" && request.method === "GET") {
       try {
         const body = await request.json();
 
+        // Membuat tugas
+        if (url.pathname === "/tasks") {
+          const userId = String(body.user_id || "").trim();
+          const taskType = String(body.task_type || "").trim();
+          const conversationId =
+            String(body.conversation_id || "").trim();
+
+          if (!userId || !taskType) {
+            return json({
+              success: false,
+              error: "user_id and task_type are required"
+            }, 400);
+          }
+
+          const id = crypto.randomUUID();
+          const inputJson = JSON.stringify(body.input || {});
+
+          const task = await env.DB.prepare(`
+            INSERT INTO tasks (
+              id, user_id, conversation_id,
+              task_type, status, input_json
+            )
+            VALUES (?, ?, ?, ?, 'queued', ?)
+            RETURNING *
+          `).bind(
+            id,
+            userId,
+            conversationId || null,
+            taskType,
+            inputJson
+          ).first();
+
+          return json({
+            success: true,
+            task
+          });
+        }
+
+
         // Membuat percakapan
         if (url.pathname === "/conversations") {
           const userId = String(body.user_id || "").trim();
