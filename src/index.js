@@ -6,39 +6,25 @@ export default {
     const json = (data, status = 200) =>
       Response.json(data, { status });
 
-    // Endpoint pemeriksaan kesehatan tetap publik
     if (url.pathname === "/health" && request.method === "GET") {
       return json({
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.2.0"
+        version: "0.3.0"
       });
     }
 
-    // Semua endpoint lainnya membutuhkan API_KEY
     const authorization = request.headers.get("Authorization");
-    const expected = `Bearer ${env.API_KEY}`;
 
     if (
       !env.API_KEY ||
-      !authorization ||
-      authorization !== expected
+      authorization !== `Bearer ${env.API_KEY}`
     ) {
-      return json({
-        success: false,
-        error: "Unauthorized"
-      }, 401);
+      return json({ success: false, error: "Unauthorized" }, 401);
     }
 
-    if (request.method !== "GET") {
-      return json({
-        success: false,
-        error: "Method not allowed"
-      }, 405);
-    }
-
-    if (url.pathname === "/db-check") {
+    if (url.pathname === "/db-check" && request.method === "GET") {
       try {
         const result = await env.DB
           .prepare("SELECT 1 AS connected")
@@ -46,14 +32,45 @@ export default {
 
         return json({
           success: true,
-          database: result?.connected === 1
-            ? "connected"
-            : "unknown"
+          database: result?.connected === 1 ? "connected" : "unknown"
+        });
+      } catch {
+        return json({ success: false, database: "error" }, 500);
+      }
+    }
+
+    if (url.pathname === "/users" && request.method === "POST") {
+      try {
+        const body = await request.json();
+
+        const telegramId = String(body.telegram_user_id || "").trim();
+        const displayName = String(body.display_name || "").trim();
+
+        if (!telegramId) {
+          return json({
+            success: false,
+            error: "telegram_user_id is required"
+          }, 400);
+        }
+
+        const id = crypto.randomUUID();
+
+        const user = await env.DB.prepare(`
+          INSERT INTO users (id, telegram_user_id, display_name)
+          VALUES (?, ?, ?)
+          ON CONFLICT(telegram_user_id)
+          DO UPDATE SET display_name = excluded.display_name
+          RETURNING id, telegram_user_id, display_name, created_at
+        `).bind(id, telegramId, displayName || null).first();
+
+        return json({
+          success: true,
+          user
         });
       } catch (error) {
         return json({
           success: false,
-          database: "error"
+          error: "Could not save user"
         }, 500);
       }
     }
@@ -61,10 +78,10 @@ export default {
     return json({
       success: true,
       application: "NERO AI Studio",
-      message: "API is running",
       available_endpoints: [
-        "/health",
-        "/db-check"
+        "GET /health",
+        "GET /db-check",
+        "POST /users"
       ]
     });
   }
