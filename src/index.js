@@ -58,6 +58,40 @@ export default {
       }
     }
 
+if (url.pathname === "/messages" && request.method === "GET") {
+  try {
+    const conversationId =
+      url.searchParams.get("conversation_id");
+
+    if (!conversationId) {
+      return json({
+        success: false,
+        error: "conversation_id is required"
+      }, 400);
+    }
+
+    const result = await env.DB.prepare(`
+      SELECT id, conversation_id, role, agent_name, content, created_at
+      FROM messages
+      WHERE conversation_id = ?
+      ORDER BY created_at ASC
+      LIMIT 100
+    `).bind(conversationId).all();
+
+    return json({
+      success: true,
+      conversation_id: conversationId,
+      total: result.results.length,
+      messages: result.results
+    });
+  } catch {
+    return json({
+      success: false,
+      error: "Could not retrieve messages"
+    }, 500);
+  }
+}
+
     if (request.method === "POST") {
       try {
         const body = await request.json();
