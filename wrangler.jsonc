@@ -1,0 +1,14 @@
+
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nero-ai-studio-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-29",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nero-ai-database",
+      "database_id": "8a1ebb51-d4e9-4c50-a4ae-53e2ef6a7b54"
+    }
+  ]
+}
