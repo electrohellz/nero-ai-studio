@@ -28,7 +28,7 @@ export default {
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.7.0"
+        version: "0.7.1"
       });
     }
 
@@ -297,7 +297,7 @@ ${memoryContext}
 
           // CALL GEMINI API
           const geminiResponse = await fetch(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
             {
               method: "POST",
               headers: {
