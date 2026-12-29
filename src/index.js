@@ -22,15 +22,17 @@ export default {
 
     const url = new URL(request.url);
 
+    // HEALTH CHECK
     if (url.pathname === "/health" && request.method === "GET") {
       return json({
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.4.0"
+        version: "0.5.0"
       });
     }
 
+    // AUTHENTICATION
     const authorization = request.headers.get("Authorization");
 
     if (
@@ -43,9 +45,11 @@ export default {
       }, 401);
     }
 
+    // DATABASE CHECK
     if (url.pathname === "/db-check" && request.method === "GET") {
       try {
         await env.DB.prepare("SELECT 1").first();
+
         return json({
           success: true,
           database: "connected"
@@ -58,45 +62,117 @@ export default {
       }
     }
 
-if (url.pathname === "/messages" && request.method === "GET") {
-  try {
-    const conversationId =
-      url.searchParams.get("conversation_id");
+    // GET MESSAGES
+    if (url.pathname === "/messages" && request.method === "GET") {
+      try {
+        const conversationId =
+          url.searchParams.get("conversation_id");
 
-    if (!conversationId) {
-      return json({
-        success: false,
-        error: "conversation_id is required"
-      }, 400);
+        if (!conversationId) {
+          return json({
+            success: false,
+            error: "conversation_id is required"
+          }, 400);
+        }
+
+        const result = await env.DB.prepare(`
+          SELECT id, conversation_id, role, agent_name, content, created_at
+          FROM messages
+          WHERE conversation_id = ?
+          ORDER BY created_at ASC
+          LIMIT 100
+        `).bind(conversationId).all();
+
+        return json({
+          success: true,
+          conversation_id: conversationId,
+          total: result.results.length,
+          messages: result.results
+        });
+      } catch {
+        return json({
+          success: false,
+          error: "Could not retrieve messages"
+        }, 500);
+      }
     }
 
-    const result = await env.DB.prepare(`
-      SELECT id, conversation_id, role, agent_name, content, created_at
-      FROM messages
-      WHERE conversation_id = ?
-      ORDER BY created_at ASC
-      LIMIT 100
-    `).bind(conversationId).all();
+    // GET TASKS
+    if (url.pathname === "/tasks" && request.method === "GET") {
+      try {
+        const userId = url.searchParams.get("user_id");
 
-    return json({
-      success: true,
-      conversation_id: conversationId,
-      total: result.results.length,
-      messages: result.results
-    });
-  } catch {
-    return json({
-      success: false,
-      error: "Could not retrieve messages"
-    }, 500);
-  }
-}
+        if (!userId) {
+          return json({
+            success: false,
+            error: "user_id is required"
+          }, 400);
+        }
 
+        const result = await env.DB.prepare(`
+          SELECT *
+          FROM tasks
+          WHERE user_id = ?
+          ORDER BY created_at DESC
+          LIMIT 100
+        `).bind(userId).all();
+
+        return json({
+          success: true,
+          total: result.results.length,
+          tasks: result.results
+        });
+      } catch {
+        return json({
+          success: false,
+          error: "Could not retrieve tasks"
+        }, 500);
+      }
+    }
+
+    // POST ENDPOINTS
     if (request.method === "POST") {
       try {
         const body = await request.json();
 
-        // Membuat tugas
+        // CREATE USER
+        if (url.pathname === "/users") {
+          const telegramUserId =
+            String(body.telegram_user_id || "").trim();
+
+          const displayName =
+            String(body.display_name || "").trim();
+
+          if (!telegramUserId) {
+            return json({
+              success: false,
+              error: "telegram_user_id is required"
+            }, 400);
+          }
+
+          const id = crypto.randomUUID();
+
+          const user = await env.DB.prepare(`
+            INSERT INTO users (
+              id, telegram_user_id, display_name
+            )
+            VALUES (?, ?, ?)
+            ON CONFLICT(telegram_user_id)
+            DO UPDATE SET display_name = excluded.display_name
+            RETURNING id, telegram_user_id, display_name, created_at
+          `).bind(
+            id,
+            telegramUserId,
+            displayName || null
+          ).first();
+
+          return json({
+            success: true,
+            user
+          });
+        }
+
+        // CREATE TASK
         if (url.pathname === "/tasks") {
           const userId = String(body.user_id || "").trim();
           const taskType = String(body.task_type || "").trim();
@@ -134,8 +210,7 @@ if (url.pathname === "/messages" && request.method === "GET") {
           });
         }
 
-
-        // Membuat percakapan
+        // CREATE CONVERSATION
         if (url.pathname === "/conversations") {
           const userId = String(body.user_id || "").trim();
           const title = String(body.title || "").trim();
@@ -165,7 +240,7 @@ if (url.pathname === "/messages" && request.method === "GET") {
           });
         }
 
-        // Menyimpan pesan
+        // SAVE MESSAGE
         if (url.pathname === "/messages") {
           const conversationId =
             String(body.conversation_id || "").trim();
@@ -182,7 +257,11 @@ if (url.pathname === "/messages" && request.method === "GET") {
             "tool"
           ];
 
-          if (!conversationId || !content || !allowedRoles.includes(role)) {
+          if (
+            !conversationId ||
+            !content ||
+            !allowedRoles.includes(role)
+          ) {
             return json({
               success: false,
               error: "conversation_id, valid role, and content are required"
@@ -210,6 +289,12 @@ if (url.pathname === "/messages" && request.method === "GET") {
             message
           });
         }
+
+        return json({
+          success: false,
+          error: "Endpoint not found"
+        }, 404);
+
       } catch (error) {
         return json({
           success: false,
@@ -219,15 +304,8 @@ if (url.pathname === "/messages" && request.method === "GET") {
     }
 
     return json({
-      success: true,
-      application: "NERO AI Studio",
-      available_endpoints: [
-        "GET /health",
-        "GET /db-check",
-        "POST /users",
-        "POST /conversations",
-        "POST /messages"
-      ]
-    });
+      success: false,
+      error: "Endpoint not found"
+    }, 404);
   }
 };
