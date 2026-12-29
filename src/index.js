@@ -28,7 +28,7 @@ export default {
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.5.0"
+        version: "0.6.0"
       });
     }
 
@@ -130,6 +130,45 @@ export default {
       }
     }
 
+    // GET MEMORIES
+    if (url.pathname === "/memories" && request.method === "GET") {
+      try {
+        const userId = url.searchParams.get("user_id");
+        const category = url.searchParams.get("category");
+
+        if (!userId) {
+          return json({
+            success: false,
+            error: "user_id is required"
+          }, 400);
+        }
+
+        const result = await env.DB.prepare(`
+          SELECT *
+          FROM memories
+          WHERE user_id = ?
+          AND (? IS NULL OR category = ?)
+          ORDER BY importance DESC, updated_at DESC
+          LIMIT 100
+        `).bind(
+          userId,
+          category,
+          category
+        ).all();
+
+        return json({
+          success: true,
+          total: result.results.length,
+          memories: result.results
+        });
+      } catch {
+        return json({
+          success: false,
+          error: "Could not retrieve memories"
+        }, 500);
+      }
+    }
+
     // POST ENDPOINTS
     if (request.method === "POST") {
       try {
@@ -169,6 +208,56 @@ export default {
           return json({
             success: true,
             user
+          });
+        }
+
+        // CREATE MEMORY
+        if (url.pathname === "/memories") {
+          const userId = String(body.user_id || "").trim();
+          const category = String(body.category || "general").trim();
+          const content = String(body.content || "").trim();
+          const source = String(body.source || "manual").trim();
+          const importance = Number(body.importance ?? 3);
+
+          if (!userId || !content) {
+            return json({
+              success: false,
+              error: "user_id and content are required"
+            }, 400);
+          }
+
+          if (
+            !Number.isInteger(importance) ||
+            importance < 1 ||
+            importance > 5
+          ) {
+            return json({
+              success: false,
+              error: "importance must be an integer from 1 to 5"
+            }, 400);
+          }
+
+          const id = crypto.randomUUID();
+
+          const memory = await env.DB.prepare(`
+            INSERT INTO memories (
+              id, user_id, category, content,
+              source, importance
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            RETURNING *
+          `).bind(
+            id,
+            userId,
+            category,
+            content,
+            source,
+            importance
+          ).first();
+
+          return json({
+            success: true,
+            memory
           });
         }
 
