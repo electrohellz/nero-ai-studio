@@ -1,18 +1,151 @@
 
+const APP_VERSION = "1.0.0";
+
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type"
+};
+
+function json(data, status = 200) {
+  return Response.json(data, {
+    status,
+    headers: corsHeaders
+  });
+}
+
+function errorResponse(error, status = 400) {
+  return json({
+    success: false,
+    error
+  }, status);
+}
+
+// ==========================================
+// AI PROVIDER ADAPTERS
+// ==========================================
+
+const AI_PROVIDERS = {
+  gemini: {
+    name: "Google Gemini",
+    status: "active",
+    keyName: "GEMINI_API_KEY"
+  },
+  openai: {
+    name: "OpenAI",
+    status: "planned",
+    keyName: "OPENAI_API_KEY"
+  },
+  openrouter: {
+    name: "OpenRouter",
+    status: "planned",
+    keyName: "OPENROUTER_API_KEY"
+  }
+};
+
+// GEMINI ADAPTER
+async function callGemini(env, input) {
+  if (!env.GEMINI_API_KEY) {
+    throw new Error("Gemini API key is not configured");
+  }
+
+  const model = String(
+    env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+  ).trim();
+
+  if (!/^gemini-[a-zA-Z0-9.-]+$/.test(model)) {
+    throw new Error("Invalid Gemini model configuration");
+  }
+
+  const endpoint =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  let response;
+
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": env.GEMINI_API_KEY
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            { text: input.systemInstruction }
+          ]
+        },
+        contents: input.contents,
+        generationConfig: {
+          temperature: 0.7,
+          maxOutputTokens: 2048
+        }
+      })
+    });
+  } catch {
+    throw new Error("Could not connect to Google Gemini");
+  }
+
+  let data;
+
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error("Invalid response from Google Gemini");
+  }
+
+  if (!response.ok) {
+    const error = new Error(
+      data.error?.message || "Gemini request failed"
+    );
+
+    error.providerStatus = response.status;
+    throw error;
+  }
+
+  const answer = (
+    data.candidates?.[0]?.content?.parts || []
+  )
+    .map(part => part.text || "")
+    .join("")
+    .trim();
+
+  if (!answer) {
+    throw new Error(
+      "Gemini returned no text response"
+    );
+  }
+
+  return {
+    provider: "Google Gemini",
+    model,
+    answer
+  };
+}
+
+// PROVIDER ROUTER
+async function runAIProvider(env, provider, input) {
+  if (!AI_PROVIDERS[provider]) {
+    throw new Error("Unsupported AI provider");
+  }
+
+  if (provider === "gemini") {
+    return await callGemini(env, input);
+  }
+
+  throw new Error(
+    `${AI_PROVIDERS[provider].name} adapter is not implemented yet`
+  );
+}
+
+// ==========================================
+// MAIN WORKER
+// ==========================================
+
 export default {
   async fetch(request, env) {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Authorization, Content-Type"
-    };
-
-    const json = (data, status = 200) =>
-      Response.json(data, {
-        status,
-        headers: corsHeaders
-      });
-
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -23,30 +156,34 @@ export default {
     const url = new URL(request.url);
 
     // HEALTH CHECK
-    if (url.pathname === "/health" && request.method === "GET") {
+    if (
+      url.pathname === "/health" &&
+      request.method === "GET"
+    ) {
       return json({
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.7.1"
+        version: APP_VERSION
       });
     }
 
     // AUTHENTICATION
-    const authorization = request.headers.get("Authorization");
+    const authorization =
+      request.headers.get("Authorization");
 
     if (
       !env.API_KEY ||
       authorization !== `Bearer ${env.API_KEY}`
     ) {
-      return json({
-        success: false,
-        error: "Unauthorized"
-      }, 401);
+      return errorResponse("Unauthorized", 401);
     }
 
     // DATABASE CHECK
-    if (url.pathname === "/db-check" && request.method === "GET") {
+    if (
+      url.pathname === "/db-check" &&
+      request.method === "GET"
+    ) {
       try {
         await env.DB.prepare("SELECT 1").first();
 
@@ -62,21 +199,45 @@ export default {
       }
     }
 
+    // AI PROVIDER STATUS
+    if (
+      url.pathname === "/ai/providers" &&
+      request.method === "GET"
+    ) {
+      return json({
+        success: true,
+        default_provider: env.AI_PROVIDER || "gemini",
+        providers: Object.entries(AI_PROVIDERS).map(
+          ([id, provider]) => ({
+            id,
+            name: provider.name,
+            status: provider.status,
+            configured: provider.status === "active"
+              ? Boolean(env[provider.keyName])
+              : Boolean(env[provider.keyName])
+          })
+        )
+      });
+    }
+
     // GET MESSAGES
-    if (url.pathname === "/messages" && request.method === "GET") {
+    if (
+      url.pathname === "/messages" &&
+      request.method === "GET"
+    ) {
       try {
         const conversationId =
           url.searchParams.get("conversation_id");
 
         if (!conversationId) {
-          return json({
-            success: false,
-            error: "conversation_id is required"
-          }, 400);
+          return errorResponse(
+            "conversation_id is required"
+          );
         }
 
         const result = await env.DB.prepare(`
-          SELECT id, conversation_id, role, agent_name, content, created_at
+          SELECT id, conversation_id, role,
+                 agent_name, content, created_at
           FROM messages
           WHERE conversation_id = ?
           ORDER BY created_at ASC
@@ -90,23 +251,24 @@ export default {
           messages: result.results
         });
       } catch {
-        return json({
-          success: false,
-          error: "Could not retrieve messages"
-        }, 500);
+        return errorResponse(
+          "Could not retrieve messages",
+          500
+        );
       }
     }
 
     // GET TASKS
-    if (url.pathname === "/tasks" && request.method === "GET") {
+    if (
+      url.pathname === "/tasks" &&
+      request.method === "GET"
+    ) {
       try {
-        const userId = url.searchParams.get("user_id");
+        const userId =
+          url.searchParams.get("user_id");
 
         if (!userId) {
-          return json({
-            success: false,
-            error: "user_id is required"
-          }, 400);
+          return errorResponse("user_id is required");
         }
 
         const result = await env.DB.prepare(`
@@ -123,24 +285,27 @@ export default {
           tasks: result.results
         });
       } catch {
-        return json({
-          success: false,
-          error: "Could not retrieve tasks"
-        }, 500);
+        return errorResponse(
+          "Could not retrieve tasks",
+          500
+        );
       }
     }
 
     // GET MEMORIES
-    if (url.pathname === "/memories" && request.method === "GET") {
+    if (
+      url.pathname === "/memories" &&
+      request.method === "GET"
+    ) {
       try {
-        const userId = url.searchParams.get("user_id");
-        const category = url.searchParams.get("category");
+        const userId =
+          url.searchParams.get("user_id");
+
+        const category =
+          url.searchParams.get("category");
 
         if (!userId) {
-          return json({
-            success: false,
-            error: "user_id is required"
-          }, 400);
+          return errorResponse("user_id is required");
         }
 
         const result = await env.DB.prepare(`
@@ -162,10 +327,10 @@ export default {
           memories: result.results
         });
       } catch {
-        return json({
-          success: false,
-          error: "Could not retrieve memories"
-        }, 500);
+        return errorResponse(
+          "Could not retrieve memories",
+          500
+        );
       }
     }
 
@@ -176,40 +341,58 @@ export default {
       try {
         body = await request.json();
       } catch {
-        return json({
-          success: false,
-          error: "Invalid JSON body"
-        }, 400);
+        return errorResponse("Invalid JSON body");
       }
 
       try {
 
-        // GEMINI AI CHAT
+        // ==================================
+        // AI CHAT GATEWAY
+        // ==================================
+
         if (url.pathname === "/ai/chat") {
-          const userId = String(body.user_id || "").trim();
+          const userId =
+            String(body.user_id || "").trim();
+
           const conversationId =
             String(body.conversation_id || "").trim();
-          const message = String(body.message || "").trim();
 
-          if (!userId || !conversationId || !message) {
-            return json({
-              success: false,
-              error: "user_id, conversation_id, and message are required"
-            }, 400);
+          const message =
+            String(body.message || "").trim();
+
+          const provider = String(
+            body.provider ||
+            env.AI_PROVIDER ||
+            "gemini"
+          ).trim().toLowerCase();
+
+          if (
+            !userId ||
+            !conversationId ||
+            !message
+          ) {
+            return errorResponse(
+              "user_id, conversation_id, and message are required"
+            );
           }
 
           if (message.length > 10000) {
-            return json({
-              success: false,
-              error: "Message is too long. Maximum 10000 characters."
-            }, 400);
+            return errorResponse(
+              "Message is too long. Maximum 10000 characters."
+            );
           }
 
-          if (!env.GEMINI_API_KEY) {
-            return json({
-              success: false,
-              error: "Gemini API key is not configured"
-            }, 500);
+          if (!AI_PROVIDERS[provider]) {
+            return errorResponse(
+              "Unsupported AI provider"
+            );
+          }
+
+          if (AI_PROVIDERS[provider].status !== "active") {
+            return errorResponse(
+              `${AI_PROVIDERS[provider].name} is not active yet`,
+              501
+            );
           }
 
           // VERIFY CONVERSATION OWNERSHIP
@@ -223,10 +406,10 @@ export default {
           ).first();
 
           if (!conversation) {
-            return json({
-              success: false,
-              error: "Conversation not found for this user"
-            }, 404);
+            return errorResponse(
+              "Conversation not found for this user",
+              404
+            );
           }
 
           // SAVE USER MESSAGE
@@ -243,7 +426,7 @@ export default {
             message
           ).run();
 
-          // GET RECENT CONVERSATION HISTORY
+          // GET CONVERSATION HISTORY
           const historyResult = await env.DB.prepare(`
             SELECT role, content, created_at
             FROM (
@@ -257,14 +440,18 @@ export default {
             ORDER BY created_at ASC
           `).bind(conversationId).all();
 
-          const contents = historyResult.results.map(item => ({
-            role: item.role === "assistant" ? "model" : "user",
-            parts: [
-              { text: item.content }
-            ]
-          }));
+          const contents = historyResult.results.map(
+            item => ({
+              role: item.role === "assistant"
+                ? "model"
+                : "user",
+              parts: [
+                { text: item.content }
+              ]
+            })
+          );
 
-          // GET IMPORTANT USER MEMORIES
+          // GET USER MEMORIES
           const memoryResult = await env.DB.prepare(`
             SELECT category, content
             FROM memories
@@ -273,95 +460,76 @@ export default {
             LIMIT 8
           `).bind(userId).all();
 
-          const memoryContext = memoryResult.results.length
-            ? memoryResult.results.map(item =>
-                `[${item.category}] ${item.content}`
-              ).join("\n")
-            : "Belum ada memori tersimpan.";
+          const memoryContext =
+            memoryResult.results.length
+              ? memoryResult.results.map(item =>
+                  `[${item.category}] ${item.content}`
+                ).join("\n")
+              : "Belum ada memori tersimpan.";
 
           // SYSTEM INSTRUCTION
           const systemInstruction = `
-Kamu adalah NERO, asisten AI utama dalam NERO AI Studio.
+Kamu adalah NERO, asisten AI utama
+dalam NERO AI Studio.
 
 Tugasmu:
 - Membantu pengguna secara akurat dan sistematis.
 - Berpikir kritis dan tidak mengarang fakta.
 - Menjelaskan jika informasi belum diketahui.
-- Menggunakan bahasa yang sesuai dengan bahasa pengguna.
-- Memanfaatkan memori pengguna jika relevan.
-- Jangan mengaku telah melakukan tindakan yang sebenarnya belum dilakukan.
+- Menggunakan bahasa sesuai pengguna.
+- Memanfaatkan memori jika relevan.
+- Jangan mengaku telah melakukan tindakan
+  yang sebenarnya belum dilakukan.
 
 MEMORI PENGGUNA:
 ${memoryContext}
 `;
 
-          // CALL GEMINI API
-          const geminiResponse = await fetch(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "x-goog-api-key": env.GEMINI_API_KEY
-              },
-              body: JSON.stringify({
-                systemInstruction: {
-                  parts: [
-                    { text: systemInstruction }
-                  ]
-                },
-                contents,
-                generationConfig: {
-                  temperature: 0.7,
-                  maxOutputTokens: 2048
-                }
-              })
-            }
-          );
+          // CALL PROVIDER THROUGH GATEWAY
+          let aiResult;
 
-          const geminiData = await geminiResponse.json();
-
-          if (!geminiResponse.ok) {
+          try {
+            aiResult = await runAIProvider(
+              env,
+              provider,
+              {
+                systemInstruction,
+                contents
+              }
+            );
+          } catch (error) {
             return json({
               success: false,
-              error: "Gemini API request failed",
-              provider_status: geminiResponse.status,
-              details: geminiData.error?.message || "Unknown provider error"
-            }, 502);
+              error: "AI provider request failed",
+              provider,
+              provider_status:
+                error.providerStatus || null,
+              details: error.message
+            }, error.providerStatus ? 502 : 503);
           }
 
-          const answer = (
-            geminiData.candidates?.[0]?.content?.parts || []
-          )
-            .map(part => part.text || "")
-            .join("")
-            .trim();
+          // SAVE ASSISTANT RESPONSE
+          const assistantMessageId =
+            crypto.randomUUID();
 
-          if (!answer) {
-            return json({
-              success: false,
-              error: "Gemini returned no text response",
-              finish_reason:
-                geminiData.candidates?.[0]?.finishReason || null
-            }, 502);
-          }
+          const assistantMessage =
+            await env.DB.prepare(`
+              INSERT INTO messages (
+                id, conversation_id, role,
+                agent_name, content
+              )
+              VALUES (?, ?, 'assistant', ?, ?)
+              RETURNING id, conversation_id,
+                        role, agent_name, content,
+                        created_at
+            `).bind(
+              assistantMessageId,
+              conversationId,
+              `NERO-${provider}`,
+              aiResult.answer
+            ).first();
 
-          // SAVE AI RESPONSE
-          const assistantMessageId = crypto.randomUUID();
-
-          const assistantMessage = await env.DB.prepare(`
-            INSERT INTO messages (
-              id, conversation_id, role, agent_name, content
-            )
-            VALUES (?, ?, 'assistant', 'NERO-Gemini', ?)
-            RETURNING id, conversation_id, role, agent_name, content, created_at
-          `).bind(
-            assistantMessageId,
-            conversationId,
-            answer
-          ).first();
-
-          // UPDATE CONVERSATION TIMESTAMP
+          // UPDATE CONVERSATION
           await env.DB.prepare(`
             UPDATE conversations
             SET updated_at = CURRENT_TIMESTAMP
@@ -370,14 +538,18 @@ ${memoryContext}
 
           return json({
             success: true,
-            provider: "Google Gemini",
-            model: "gemini-3.5-flash-lite",
+            provider: aiResult.provider,
+            provider_id: provider,
+            model: aiResult.model,
             conversation_id: conversationId,
             message: assistantMessage
           });
         }
 
+        // ==================================
         // CREATE USER
+        // ==================================
+
         if (url.pathname === "/users") {
           const telegramUserId =
             String(body.telegram_user_id || "").trim();
@@ -386,10 +558,9 @@ ${memoryContext}
             String(body.display_name || "").trim();
 
           if (!telegramUserId) {
-            return json({
-              success: false,
-              error: "telegram_user_id is required"
-            }, 400);
+            return errorResponse(
+              "telegram_user_id is required"
+            );
           }
 
           const id = crypto.randomUUID();
@@ -400,8 +571,10 @@ ${memoryContext}
             )
             VALUES (?, ?, ?)
             ON CONFLICT(telegram_user_id)
-            DO UPDATE SET display_name = excluded.display_name
-            RETURNING id, telegram_user_id, display_name, created_at
+            DO UPDATE SET
+              display_name = excluded.display_name
+            RETURNING id, telegram_user_id,
+                      display_name, created_at
           `).bind(
             id,
             telegramUserId,
@@ -414,19 +587,30 @@ ${memoryContext}
           });
         }
 
+        // ==================================
         // CREATE MEMORY
+        // ==================================
+
         if (url.pathname === "/memories") {
-          const userId = String(body.user_id || "").trim();
-          const category = String(body.category || "general").trim();
-          const content = String(body.content || "").trim();
-          const source = String(body.source || "manual").trim();
-          const importance = Number(body.importance ?? 3);
+          const userId =
+            String(body.user_id || "").trim();
+
+          const category =
+            String(body.category || "general").trim();
+
+          const content =
+            String(body.content || "").trim();
+
+          const source =
+            String(body.source || "manual").trim();
+
+          const importance =
+            Number(body.importance ?? 3);
 
           if (!userId || !content) {
-            return json({
-              success: false,
-              error: "user_id and content are required"
-            }, 400);
+            return errorResponse(
+              "user_id and content are required"
+            );
           }
 
           if (
@@ -434,10 +618,9 @@ ${memoryContext}
             importance < 1 ||
             importance > 5
           ) {
-            return json({
-              success: false,
-              error: "importance must be an integer from 1 to 5"
-            }, 400);
+            return errorResponse(
+              "importance must be an integer from 1 to 5"
+            );
           }
 
           const id = crypto.randomUUID();
@@ -464,22 +647,30 @@ ${memoryContext}
           });
         }
 
+        // ==================================
         // CREATE TASK
+        // ==================================
+
         if (url.pathname === "/tasks") {
-          const userId = String(body.user_id || "").trim();
-          const taskType = String(body.task_type || "").trim();
+          const userId =
+            String(body.user_id || "").trim();
+
+          const taskType =
+            String(body.task_type || "").trim();
+
           const conversationId =
             String(body.conversation_id || "").trim();
 
           if (!userId || !taskType) {
-            return json({
-              success: false,
-              error: "user_id and task_type are required"
-            }, 400);
+            return errorResponse(
+              "user_id and task_type are required"
+            );
           }
 
           const id = crypto.randomUUID();
-          const inputJson = JSON.stringify(body.input || {});
+
+          const inputJson =
+            JSON.stringify(body.input || {});
 
           const task = await env.DB.prepare(`
             INSERT INTO tasks (
@@ -502,22 +693,29 @@ ${memoryContext}
           });
         }
 
+        // ==================================
         // CREATE CONVERSATION
+        // ==================================
+
         if (url.pathname === "/conversations") {
-          const userId = String(body.user_id || "").trim();
-          const title = String(body.title || "").trim();
+          const userId =
+            String(body.user_id || "").trim();
+
+          const title =
+            String(body.title || "").trim();
 
           if (!userId) {
-            return json({
-              success: false,
-              error: "user_id is required"
-            }, 400);
+            return errorResponse(
+              "user_id is required"
+            );
           }
 
           const id = crypto.randomUUID();
 
           const conversation = await env.DB.prepare(`
-            INSERT INTO conversations (id, user_id, title)
+            INSERT INTO conversations (
+              id, user_id, title
+            )
             VALUES (?, ?, ?)
             RETURNING id, user_id, title, created_at
           `).bind(
@@ -532,13 +730,20 @@ ${memoryContext}
           });
         }
 
+        // ==================================
         // SAVE MESSAGE
+        // ==================================
+
         if (url.pathname === "/messages") {
           const conversationId =
             String(body.conversation_id || "").trim();
 
-          const role = String(body.role || "").trim();
-          const content = String(body.content || "").trim();
+          const role =
+            String(body.role || "").trim();
+
+          const content =
+            String(body.content || "").trim();
+
           const agentName =
             String(body.agent_name || "").trim();
 
@@ -554,20 +759,21 @@ ${memoryContext}
             !content ||
             !allowedRoles.includes(role)
           ) {
-            return json({
-              success: false,
-              error: "conversation_id, valid role, and content are required"
-            }, 400);
+            return errorResponse(
+              "conversation_id, valid role, and content are required"
+            );
           }
 
           const id = crypto.randomUUID();
 
-          const message = await env.DB.prepare(`
+          const savedMessage = await env.DB.prepare(`
             INSERT INTO messages (
-              id, conversation_id, role, agent_name, content
+              id, conversation_id, role,
+              agent_name, content
             )
             VALUES (?, ?, ?, ?, ?)
-            RETURNING id, conversation_id, role, agent_name, content, created_at
+            RETURNING id, conversation_id, role,
+                      agent_name, content, created_at
           `).bind(
             id,
             conversationId,
@@ -578,14 +784,14 @@ ${memoryContext}
 
           return json({
             success: true,
-            message
+            message: savedMessage
           });
         }
 
-        return json({
-          success: false,
-          error: "Endpoint not found"
-        }, 404);
+        return errorResponse(
+          "Endpoint not found",
+          404
+        );
 
       } catch (error) {
         return json({
@@ -596,9 +802,9 @@ ${memoryContext}
       }
     }
 
-    return json({
-      success: false,
-      error: "Endpoint not found"
-    }, 404);
+    return errorResponse(
+      "Endpoint not found",
+      404
+    );
   }
 };
