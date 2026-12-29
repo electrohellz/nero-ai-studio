@@ -28,7 +28,7 @@ export default {
         success: true,
         application: "NERO AI Studio",
         status: "online",
-        version: "0.6.0"
+        version: "0.7.0"
       });
     }
 
@@ -171,8 +171,211 @@ export default {
 
     // POST ENDPOINTS
     if (request.method === "POST") {
+      let body;
+
       try {
-        const body = await request.json();
+        body = await request.json();
+      } catch {
+        return json({
+          success: false,
+          error: "Invalid JSON body"
+        }, 400);
+      }
+
+      try {
+
+        // GEMINI AI CHAT
+        if (url.pathname === "/ai/chat") {
+          const userId = String(body.user_id || "").trim();
+          const conversationId =
+            String(body.conversation_id || "").trim();
+          const message = String(body.message || "").trim();
+
+          if (!userId || !conversationId || !message) {
+            return json({
+              success: false,
+              error: "user_id, conversation_id, and message are required"
+            }, 400);
+          }
+
+          if (message.length > 10000) {
+            return json({
+              success: false,
+              error: "Message is too long. Maximum 10000 characters."
+            }, 400);
+          }
+
+          if (!env.GEMINI_API_KEY) {
+            return json({
+              success: false,
+              error: "Gemini API key is not configured"
+            }, 500);
+          }
+
+          // VERIFY CONVERSATION OWNERSHIP
+          const conversation = await env.DB.prepare(`
+            SELECT id
+            FROM conversations
+            WHERE id = ? AND user_id = ?
+          `).bind(
+            conversationId,
+            userId
+          ).first();
+
+          if (!conversation) {
+            return json({
+              success: false,
+              error: "Conversation not found for this user"
+            }, 404);
+          }
+
+          // SAVE USER MESSAGE
+          const userMessageId = crypto.randomUUID();
+
+          await env.DB.prepare(`
+            INSERT INTO messages (
+              id, conversation_id, role, content
+            )
+            VALUES (?, ?, 'user', ?)
+          `).bind(
+            userMessageId,
+            conversationId,
+            message
+          ).run();
+
+          // GET RECENT CONVERSATION HISTORY
+          const historyResult = await env.DB.prepare(`
+            SELECT role, content, created_at
+            FROM (
+              SELECT role, content, created_at
+              FROM messages
+              WHERE conversation_id = ?
+              AND role IN ('user', 'assistant')
+              ORDER BY created_at DESC
+              LIMIT 20
+            )
+            ORDER BY created_at ASC
+          `).bind(conversationId).all();
+
+          const contents = historyResult.results.map(item => ({
+            role: item.role === "assistant" ? "model" : "user",
+            parts: [
+              { text: item.content }
+            ]
+          }));
+
+          // GET IMPORTANT USER MEMORIES
+          const memoryResult = await env.DB.prepare(`
+            SELECT category, content
+            FROM memories
+            WHERE user_id = ?
+            ORDER BY importance DESC, updated_at DESC
+            LIMIT 8
+          `).bind(userId).all();
+
+          const memoryContext = memoryResult.results.length
+            ? memoryResult.results.map(item =>
+                `[${item.category}] ${item.content}`
+              ).join("\n")
+            : "Belum ada memori tersimpan.";
+
+          // SYSTEM INSTRUCTION
+          const systemInstruction = `
+Kamu adalah NERO, asisten AI utama dalam NERO AI Studio.
+
+Tugasmu:
+- Membantu pengguna secara akurat dan sistematis.
+- Berpikir kritis dan tidak mengarang fakta.
+- Menjelaskan jika informasi belum diketahui.
+- Menggunakan bahasa yang sesuai dengan bahasa pengguna.
+- Memanfaatkan memori pengguna jika relevan.
+- Jangan mengaku telah melakukan tindakan yang sebenarnya belum dilakukan.
+
+MEMORI PENGGUNA:
+${memoryContext}
+`;
+
+          // CALL GEMINI API
+          const geminiResponse = await fetch(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": env.GEMINI_API_KEY
+              },
+              body: JSON.stringify({
+                systemInstruction: {
+                  parts: [
+                    { text: systemInstruction }
+                  ]
+                },
+                contents,
+                generationConfig: {
+                  temperature: 0.7,
+                  maxOutputTokens: 2048
+                }
+              })
+            }
+          );
+
+          const geminiData = await geminiResponse.json();
+
+          if (!geminiResponse.ok) {
+            return json({
+              success: false,
+              error: "Gemini API request failed",
+              provider_status: geminiResponse.status,
+              details: geminiData.error?.message || "Unknown provider error"
+            }, 502);
+          }
+
+          const answer = (
+            geminiData.candidates?.[0]?.content?.parts || []
+          )
+            .map(part => part.text || "")
+            .join("")
+            .trim();
+
+          if (!answer) {
+            return json({
+              success: false,
+              error: "Gemini returned no text response",
+              finish_reason:
+                geminiData.candidates?.[0]?.finishReason || null
+            }, 502);
+          }
+
+          // SAVE AI RESPONSE
+          const assistantMessageId = crypto.randomUUID();
+
+          const assistantMessage = await env.DB.prepare(`
+            INSERT INTO messages (
+              id, conversation_id, role, agent_name, content
+            )
+            VALUES (?, ?, 'assistant', 'NERO-Gemini', ?)
+            RETURNING id, conversation_id, role, agent_name, content, created_at
+          `).bind(
+            assistantMessageId,
+            conversationId,
+            answer
+          ).first();
+
+          // UPDATE CONVERSATION TIMESTAMP
+          await env.DB.prepare(`
+            UPDATE conversations
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).bind(conversationId).run();
+
+          return json({
+            success: true,
+            provider: "Google Gemini",
+            model: "gemini-2.5-flash",
+            conversation_id: conversationId,
+            message: assistantMessage
+          });
+        }
 
         // CREATE USER
         if (url.pathname === "/users") {
@@ -387,7 +590,8 @@ export default {
       } catch (error) {
         return json({
           success: false,
-          error: "Database operation failed"
+          error: "Server operation failed",
+          details: error.message
         }, 500);
       }
     }
