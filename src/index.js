@@ -34,6 +34,15 @@ export default {
 
     const authorization = request.headers.get("Authorization");
 
+if (url.pathname === "/debug-auth") {
+  return json({
+    secret_exists: Boolean(env.API_KEY),
+    authorization_received: Boolean(authorization),
+    bearer_format: authorization?.startsWith("Bearer ") || false,
+    authorization_length: authorization?.length || 0
+  });
+}
+
     if (
       !env.API_KEY ||
       authorization !== `Bearer ${env.API_KEY}`
