@@ -50,3 +50,4 @@ Phase 1: Backend Foundation
 ## License
 
 Private project. All rights reserved.
+NERO AI Studio deployment update.
