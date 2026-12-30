@@ -1,5 +1,5 @@
 
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const MAX_WORKERS = 7;
 const TASK_LEASE_MINUTES = 10;
@@ -262,24 +262,32 @@ async function workerHeartbeat(env, worker) {
 
       return json({
         success: true,
+        worker_id: worker.id,
         status: "online",
+        current_task_id: null,
         message: "Previous task is no longer active"
       });
     }
   }
 
+  const nextStatus =
+    worker.status === "busy" && worker.current_task_id
+      ? "busy"
+      : "online";
+
   await env.DB.prepare(`
     UPDATE workers
     SET
+      status = ?,
       last_seen_at = ?,
       updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
-  `).bind(now, worker.id).run();
+  `).bind(nextStatus, now, worker.id).run();
 
   return json({
     success: true,
     worker_id: worker.id,
-    status: worker.status,
+    status: nextStatus,
     current_task_id: worker.current_task_id
   });
 }
@@ -290,9 +298,6 @@ async function workerHeartbeat(env, worker) {
 
 async function claimTask(env, worker) {
   await recoverExpiredTasks(env);
-
-  // Reserve this worker first.
-  // This prevents simultaneous claims by the same worker.
 
   const reservation = await env.DB.prepare(`
     UPDATE workers
@@ -695,11 +700,12 @@ export default {
       const count = await env.DB.prepare(`
         SELECT COUNT(*) AS total
         FROM workers
+        WHERE enabled = 1
       `).first();
 
       if (count.total >= MAX_WORKERS) {
         return errorResponse(
-          "Maximum of seven workers reached",
+          "Maximum of seven active workers reached",
           409
         );
       }
@@ -707,6 +713,7 @@ export default {
       const duplicate = await env.DB.prepare(`
         SELECT id FROM workers
         WHERE display_name = ?
+          AND enabled = 1
       `).bind(displayName).first();
 
       if (duplicate) {
@@ -770,10 +777,11 @@ export default {
           current_task_id = NULL,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
+          AND enabled = 1
       `).bind(workerId).run();
 
       if (!result.meta.changes) {
-        return errorResponse("Worker not found", 404);
+        return errorResponse("Worker not found or already disabled", 404);
       }
 
       await env.DB.prepare(`
